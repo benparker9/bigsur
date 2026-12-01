@@ -327,15 +327,18 @@ me <- lmer(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm + SlopeNorm + Elev
 AIC(me)
 
 
-stem <- t |> 
-  rename(status = Mortality) |>
-  mutate(status = case_when(
-                            status == 0 ~ 1,
-                            TRUE ~ 2),
-  t = SampleYear - 2005) |>
-  select(Plot, StemId, Species, SampleYear, DBH, status, t)
 
-s_m <- left_join(stem, p, by = c("Plot", "SampleYear"))
+pp <- cwd_year |> select(Plot, SampleYear, PRam, Fire, LideSnagBiomass, LideSnagBiomassNorm, CwdHostBiomass, CwdHostBiomassNorm, tFire, tFireNorm) |> distinct()
+
+
+stem <- t |> 
+  mutate(status = case_when(
+                            Mortality == 0 ~ 0,
+                            TRUE ~ 1),
+  t = SampleYear - 2005) |>
+  select(Plot, StemId, Species, SampleYear, DBH, Mortality, status, t)
+
+s_m <- left_join(stem, pp, by = c("Plot", "SampleYear"))
 
 re <- s_m |> filter(Species == "SESE")
 
@@ -345,6 +348,81 @@ exp_sa <- survreg(Surv(t, status) ~ DBH * Fire * PRam, data = re, dist = "weibul
 
 print(summary(exp_sa)) 
 
+
+
+coxph(Surv(t, status) ~ DBH * Fire * PRam, data = re)
+
+
+m <- lmer(status ~ Fire * PRam + DBH + (1 | Plot) + (1 | SampleYear),
+               data = re)
+summary(m)
+
+m1 <- lmer(status ~ tFireNorm * LideSnagBiomass * CwdHostBiomass + DBH + (1 | Plot) + (1 | SampleYear),
+               data = re)
+summary(m1)
+
+
+
+library(emmeans)
+library(ggplot2)
+
+# Fit model 1
+m_fp <- lmer(status ~ Fire * PRam + DBH + (1 | Plot) + (1 | SampleYear), data = re)
+
+# ---- 1. Predicted P(death) for each Fire x PRam group, at mean DBH ----
+emm <- emmeans(m_fp, ~ Fire * PRam,
+               at = list(DBH = mean(re$DBH, na.rm = TRUE)),
+               lmer.df = "asymptotic")       # fast; fine with this many trees
+pred <- as.data.frame(emm)
+
+# Readable labels
+pred$Fire <- factor(pred$Fire, levels = c("0", "1"), labels = c("Unburned", "Burned"))
+pred$PRam <- factor(pred$PRam, levels = c("0", "1"), labels = c("PRam absent", "PRam present"))
+pred
+
+ggplot(pred, aes(x = Fire, y = emmean, colour = PRam)) +
+  geom_point(size = 4, position = position_dodge(width = 0.4)) +
+  geom_errorbar(aes(ymin = asymp.LCL, ymax = asymp.UCL),
+                width = 0.15, linewidth = 0.8,
+                position = position_dodge(width = 0.4)) +
+  geom_line(aes(group = PRam), position = position_dodge(width = 0.4),
+            linetype = "dashed") +
+  scale_y_continuous(labels = scales::percent, limits = c(0, NA)) +
+  scale_colour_manual(values = c("#0072B2", "#D55E00")) +
+  labs(x = NULL, y = "Predicted probability of death", colour = NULL) +
+  theme_classic(base_size = 14) +
+  theme(legend.position = "top")
+
+# Pairwise comparisons between the four groups (differences in probability)
+pairs(emm, adjust = "tukey")
+
+# ---- 2. Predicted P(death) across DBH, by group ----
+dbh_seq <- seq(quantile(re$DBH, 0.05, na.rm = TRUE),
+               quantile(re$DBH, 0.95, na.rm = TRUE), length.out = 50)
+
+emm_dbh <- as.data.frame(emmeans(m_fp, ~ Fire * PRam | DBH,
+                                 at = list(DBH = dbh_seq),
+                                 lmer.df = "asymptotic"))
+emm_dbh$Group <- factor(interaction(emm_dbh$Fire, emm_dbh$PRam, sep = "/"),
+                        levels = c("0/0", "1/0", "0/1", "1/1"),
+                        labels = c("No fire, no PRam", "Fire only",
+                                   "PRam only", "Fire + PRam"))
+
+p <- ggplot(emm_dbh, aes(DBH, emmean, colour = Group, fill = Group)) +
+  geom_line(linewidth = 1) +
+  scale_y_continuous(labels = scales::percent) +
+  scale_colour_manual(values = c("grey40", "#E69F00", "#0072B2", "#CC79A7")) +
+  scale_fill_manual(values   = c("grey40", "#E69F00", "#0072B2", "#CC79A7")) +
+  labs(x = "DBH (cm)", y = "Predicted probability of death",
+       colour = NULL, fill = NULL, title = "Redwood Stem Mortality Modeling Results") +
+  theme_classic(base_size = 14) +
+  theme(legend.position = "top") +
+theme(
+    plot.title   = element_text(size = 28, face = "bold"),  
+    axis.title   = element_text(size = 18),   # both axis titles (x and y labels)
+    axis.text    = element_text(size = 18)    # tick-mark numbers / category labels
+  )
+
 ```
 
 
@@ -353,7 +431,7 @@ print(summary(exp_sa))
 **47 unique plots with redwood living biomass data, tanoak snag data and cwd data.**      
 
 ```{r}
-cwd_year <- left_join( all_year,m,  by = c("Plot", "SampleYear")) 
+cwd_year <- left_join(all_year,m,  by = c("Plot", "SampleYear")) 
 
 cwd_year <- cwd_year |>
   mutate(DiseaseFuels = LideSnagBiomass + CwdHostBiomass,
@@ -388,6 +466,86 @@ n <- cwd_year |>
   filter(is.na(cwd_year$Group))
 
 ```
+
+
+#nsf grant pres
+
+```{R}
+
+r <- cwd_year |>
+  filter(Species == "SESE" & Status == 0) |>
+  ggplot(aes(y = Group, x = TotalBiomass_chg, fill = Group)) +
+  geom_density_ridges(quantile_lines = TRUE, scale = 1) +
+  labs(x = "Change in Redwood Biomass (Mg C ha -1)", y = "", title = "Changes in Redwood Biomass Across Disturbance Regimes") +
+  theme_classic() +
+  scale_fill_viridis_d(option = "D", alpha = 0.6) +
+	 theme(
+    plot.title   = element_text(size = 28, face = "bold"),  
+    axis.title   = element_text(size = 18),   # both axis titles (x and y labels)
+    axis.text    = element_text(size = 18)    # tick-mark numbers / category labels
+  )
+
+r2 <- cwd_year |>
+	filter(Status == 0 ) |>
+	ggplot(aes(x = Fire, y = TotalBiomass_chg, fill = PRam)) +
+	geom_boxplot() 
+
+r + r2
+
+m2 <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm, 
+	  data = red_a, model = "within", effect = "twoways")
+
+m2_r <- tidy(m2)
+m2_r$estimate_bio_t <- 100 * (exp(m2_r$estimate)- 1)
+
+
+me1 <- lmer(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm + (1 | Plot) + (1 | SampleYear), data = red_a)
+m_r <- tidy(me1)
+m_r$estimate_bio_t <- 100 * (exp(m_r$estimate)- 1)
+
+me <- lmer(TotalBiomassNorm ~ Fire * PRam + (1 | Plot) + (1 | SampleYear), data = red_a)
+
+
+m2 <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm, 
+	  data = red_a, model = "within", effect = "twoways")
+
+red_a$TotalBiomassNormPred <- red_a2$TotalBiomassNorm - as.numeric(residuals(m2))
+
+
+ca <- as.data.frame(red_a) |>
+    ggplot(aes(x = LideSnagBiomassNorm, y = CwdHostBiomassNorm, z = TotalBiomassNorm)) +
+    geom_point() +
+    geom_smooth_3d(aes(z = TotalBiomassNormPred),
+                  color = "black", grid = "equilateral") +
+    coord_3d(light = NULL, dist = 15, yaw = -180, pitch = 15) +
+    scale_fill_viridis_c() +
+    labs(x = "Log1p(Tanoak Snag Biomass)\n (Mg C -1/ ha)", y = "Log1p(Tanoak CWD Biomass)\n (Mg -1 / ha)", z = "Log1p(Redwood Biomass) (Mg C -1/ ha)", fill = "", title = "Panel Regression Modeling Plane Predicting Redwood Biomass") +
+theme(
+    plot.title   = element_text(size = 28, face = "bold"),  
+    axis.title   = element_text(size = 18),   # both axis titles (x and y labels)
+    axis.text    = element_text(size = 18)    # tick-mark numbers / category labels
+  )
+
+
+
+# Coarse sweep: 8 yaws x 3 pitches
+angles <- expand_grid(yaw = seq(-180, 135, by = 45),
+                      pitch = c(10, 25, 40))
+
+plots <- pmap(angles, \(yaw, pitch) {
+ ca +
+    coord_3d(light = NULL, dist = 13, yaw = yaw, pitch = pitch) +
+    labs(title = paste0("yaw ", yaw, " / pitch ", pitch)) +
+    theme(axis.title = element_blank(),
+          axis.text  = element_blank(),
+          plot.title = element_text(size = 9))
+})
+
+wrap_plots(plots, ncol = 8)
+
+```
+
+
 
 
 ```{r}
