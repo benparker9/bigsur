@@ -292,41 +292,6 @@ all_year <- left_join(all_year, lide_de, by = c("Plot", "SampleYear"))
 
 
 ```{r}
-panel <- function(df, formula, model, effect){
-	
-	f<- as.formula(formula)
-	m <- plm(f, 
-	  data = df, model = model, effect = effect)
-
-	return(m)
-
-}
-
-
-
-
-red_a <- all_year |> filter(Status == 0 & Species == "SESE") |> distinct()
-
-red_mod <- pdata.frame(red_a, index = c("Plot", "SampleYear" ))
-
-
-r <- panel(red_a,TotalBiomassNorm ~ Fire * PRam + SlopeNorm + ElevationNorm,  "pooling", "twoways")
-
-AIC(r)
-
-r <- panel(red_a, TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm + SlopeNorm + ElevationNorm,  "pooling", "twoways")
-
-AIC(r)
-
-r <- tidy(r)
-r$estimate_bio_t <- 100 * (exp(r$estimate)- 1)
-
-
-me <- lmer(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm + SlopeNorm + ElevationNorm + (1 | Plot) + (1 | SampleYear), data = red_a)
-
-AIC(me)
-
-
 
 pp <- cwd_year |> select(Plot, SampleYear, PRam, Fire, LideSnagBiomass, LideSnagBiomassNorm, CwdHostBiomass, CwdHostBiomassNorm, tFire, tFireNorm) |> distinct()
 
@@ -361,7 +326,7 @@ m1 <- lmer(status ~ tFireNorm * LideSnagBiomass * CwdHostBiomass + DBH + (1 | Pl
                data = re)
 summary(m1)
 
-
+re$PredMort <- predict(m, newdata = re)
 
 library(emmeans)
 library(ggplot2)
@@ -372,7 +337,7 @@ m_fp <- lmer(status ~ Fire * PRam + DBH + (1 | Plot) + (1 | SampleYear), data = 
 # ---- 1. Predicted P(death) for each Fire x PRam group, at mean DBH ----
 emm <- emmeans(m_fp, ~ Fire * PRam,
                at = list(DBH = mean(re$DBH, na.rm = TRUE)),
-               lmer.df = "asymptotic")       # fast; fine with this many trees
+               lmer.df = "satterthwaite")       # fast; fine with this many trees
 pred <- as.data.frame(emm)
 
 # Readable labels
@@ -380,18 +345,27 @@ pred$Fire <- factor(pred$Fire, levels = c("0", "1"), labels = c("Unburned", "Bur
 pred$PRam <- factor(pred$PRam, levels = c("0", "1"), labels = c("PRam absent", "PRam present"))
 pred
 
-ggplot(pred, aes(x = Fire, y = emmean, colour = PRam)) +
+p <- ggplot(pred, aes(x = Fire, y = emmean, colour = PRam)) +
   geom_point(size = 4, position = position_dodge(width = 0.4)) +
   geom_errorbar(aes(ymin = asymp.LCL, ymax = asymp.UCL),
                 width = 0.15, linewidth = 0.8,
                 position = position_dodge(width = 0.4)) +
   geom_line(aes(group = PRam), position = position_dodge(width = 0.4),
             linetype = "dashed") +
-  scale_y_continuous(labels = scales::percent, limits = c(0, NA)) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, NA), oob = scales::oob_keep) +
   scale_colour_manual(values = c("#0072B2", "#D55E00")) +
-  labs(x = NULL, y = "Predicted probability of death", colour = NULL) +
+  labs(x = NULL, y = "Predicted probability of death", colour = NULL, title = "Redwood Stem Mortality Modeling Results" ) +
   theme_classic(base_size = 14) +
-  theme(legend.position = "top")
+  theme(legend.position = "top") +
+theme(
+    plot.title   = element_text(size = 28, face = "bold"),  
+    axis.title   = element_text(size = 20),   # both axis titles (x and y labels)
+    axis.text    = element_text(size = 20),    # tick-mark numbers / category labels
+    legend.text = element_text(size = 20)
+  )
+
+
+
 
 # Pairwise comparisons between the four groups (differences in probability)
 pairs(emm, adjust = "tukey")
@@ -404,7 +378,8 @@ emm_dbh <- as.data.frame(emmeans(m_fp, ~ Fire * PRam | DBH,
                                  at = list(DBH = dbh_seq),
                                  lmer.df = "asymptotic"))
 emm_dbh$Group <- factor(interaction(emm_dbh$Fire, emm_dbh$PRam, sep = "/"),
-                        levels = c("0/0", "1/0", "0/1", "1/1"),
+
+			levels = c("0/0", "1/0", "0/1", "1/1"),
                         labels = c("No fire, no PRam", "Fire only",
                                    "PRam only", "Fire + PRam"))
 
@@ -422,6 +397,10 @@ theme(
     axis.title   = element_text(size = 18),   # both axis titles (x and y labels)
     axis.text    = element_text(size = 18)    # tick-mark numbers / category labels
   )
+
+
+
+
 
 ```
 
@@ -492,6 +471,10 @@ r2 <- cwd_year |>
 
 r + r2
 
+
+red_a <- cwd_year |> filter(Status == 0)
+red_a <- pdata.frame(red_a, index = c("Plot", "SampleYear" ))
+
 m2 <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm, 
 	  data = red_a, model = "within", effect = "twoways")
 
@@ -542,6 +525,117 @@ plots <- pmap(angles, \(yaw, pitch) {
 })
 
 wrap_plots(plots, ncol = 8)
+
+
+
+
+m2 <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm, 
+	  data = red_a, model = "within", effect = "twoways")
+
+m2_r <- tidy(m2)
+m2_r$estimate_bio_t <- 100 * (exp(m2_r$estimate)- 1)
+
+cwd_panel <- cwd_year |>
+  ungroup() |>
+  select(Plot, SampleYear, LideSnagBiomassNorm, CwdHostBiomassNorm, CwdHostBiomass, Fire, PRam,
+         UmcaStemDensityNorm, tFire, tFireNorm) |>
+  distinct() |>
+  as.data.frame() |>
+  pdata.frame(index = c("Plot", "SampleYear"))
+
+
+lide <- plm(LideSnagBiomassNorm ~ Fire * PRam + UmcaStemDensityNorm,
+            data = cwd_panel, model = "within", effect = "twoways")
+lide <- plm(CwdHostBiomassNorm ~ Fire * PRam + UmcaStemDensityNorm, data = cwd_panel, model = "within", effect = "twoways", index = c("Plot", "SampleYear"))
+
+lide1 <- tidy(lide)
+lide1$estimate_bio_t <- 100 * (exp(lide1$estimate)- 1)
+
+
+cwd_panel$TotalBiomassNormPredCWD <- cwd_panel$CwdHostBiomassNorm - as.numeric(residuals(lide))
+
+
+
+b  <- coef(lide)
+mf <- lide$model                                   # the rows the model actually used
+y    <- mf$LideSnagBiomassNorm
+yhat <- y - as.numeric(residuals(lide))            # fitted values incl. plot + year effects
+F0 <- as.numeric(as.character(mf$Fire))
+P0 <- as.numeric(as.character(mf$PRam))
+
+back <- function(z) exp(z) - 1                     # inverse of log(x + 1); change if needed
+
+scen <- expand.grid(Fire = c(0, 1), PRam = c(0, 1))
+scen$biomass <- mapply(function(f, p) {
+  shift <- b["Fire1"] * (f - F0) +
+           b["PRam1"] * (p - P0) +
+           b["Fire1:PRam1"] * (f * p - F0 * P0)
+  mean(back(yhat + shift))
+}, scen$Fire, scen$PRam)
+
+scen$Fire <- factor(scen$Fire, labels = c("Unburned", "Burned"))
+scen$PRam <- factor(scen$PRam, labels = c("PRam absent", "PRam present"))
+scen
+
+m_cwd <- plm(CwdHostBiomassNorm ~ Fire * PRam + UmcaStemDensityNorm,
+             data = cwd_panel, model = "within", effect = "twoways")
+
+r   <- residuals(m_cwd)
+idx <- index(r)                                   # Plot and SampleYear for each residual
+pos <- match(paste(idx[[1]], idx[[2]]),
+             paste(cwd_panel$Plot, cwd_panel$SampleYear))
+
+cwd_panel$TotalBiomassNormPredCWD <- NA_real_
+cwd_panel$TotalBiomassNormPredCWD[pos] <- cwd_panel$CwdHostBiomassNorm[pos] - as.numeric(r)
+
+# back to biomass units (response is log1p)
+cwd_panel$TotalBiomassPredCWD <- expm1(cwd_panel$TotalBiomassNormPredCWD)
+
+plot_df <- as.data.frame(cwd_panel) |>
+  mutate(tFire          = expm1(tFireNorm),
+         CwdHostBiomass = expm1(CwdHostBiomassNorm),
+         PRam = factor(PRam, levels = c(0, 1),
+                       labels = c("PRam absent", "PRam present")))
+
+ggplot(plot_df, aes(x = tFire, colour = PRam)) +
+  geom_point(aes(y = CwdHostBiomass), alpha = 0.4) +                 # observed
+  geom_smooth(aes(y = TotalBiomassPredCWD), method = "loess",
+              se = FALSE, linewidth = 1.2) +                         # model fitted
+  scale_y_continuous(trans = "log1p") +
+  scale_colour_manual(values = c("#0072B2", "#D55E00")) +
+  labs(x = "Years since fire", y = "CWD host biomass", colour = NULL) +
+  theme_classic(base_size = 14) +
+  theme(legend.position = "top")
+
+b    <- coef(m_cwd)
+mf   <- m_cwd$model
+yhat <- mf$CwdHostBiomassNorm - as.numeric(residuals(m_cwd))
+F0 <- as.numeric(as.character(mf$Fire))
+P0 <- as.numeric(as.character(mf$PRam))
+
+scen <- expand.grid(Fire = c(0, 1), PRam = c(0, 1))
+scen$biomass <- mapply(function(f, p) {
+  shift <- b["Fire1"] * (f - F0) + b["PRam1"] * (p - P0) +
+           b["Fire1:PRam1"] * (f * p - F0 * P0)
+  mean(expm1(yhat + shift))
+}, scen$Fire, scen$PRam)
+
+scen$Fire <- factor(scen$Fire, labels = c("Unburned", "Burned"))
+scen$PRam <- factor(scen$PRam, labels = c("PRam absent", "PRam present"))
+
+p22 <- ggplot(scen, aes(Fire, biomass, colour = PRam, group = PRam)) +
+  geom_point(size = 4) + geom_line(linetype = "dashed") +
+  scale_colour_manual(values = c("#0072B2", "#D55E00")) +
+  labs(x = NULL, y = "Predicted CWD host biomass", colour = NULL, title = "Fire and Disease Impacts on Host CWD Fuels Loading") +
+  theme_classic(base_size = 14) + theme(legend.position = "top") +
+theme(
+    plot.title   = element_text(size = 28, face = "bold"),  
+    axis.title   = element_text(size = 18),   # both axis titles (x and y labels)
+    axis.text    = element_text(size = 18),    # tick-mark numbers / category labels
+legend.text    = element_text(size = 18)
+  )
+
+
 
 ```
 
