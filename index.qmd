@@ -217,11 +217,13 @@ snag_host <- snag_host |> select(Plot, SampleYear, LideSnagStemDensity, LideSnag
 
 
 ```{r} 
-m <- load_meta() |> select(Plot, SampleYear, CWD_Host_Biomass) |> select(Plot, SampleYear, CWD_Host_Biomass) |>
-  rename(CwdHostBiomass = CWD_Host_Biomass) |>
+m <- load_meta() |> select(Plot, SampleYear, CWD_Host_Biomass, CWD_Ha_Biomass) |> 
+  rename(CwdHostBiomass = CWD_Host_Biomass,
+	 CwdBiomass = CWD_Ha_Biomass) |>
   distinct()
 
 m$CwdHostBiomassNorm <- box_cox(m$CwdHostBiomass) 
+m$CwdBiomassNorm <- box_cox(m$CwdBiomass) 
 
 
 ```
@@ -414,10 +416,9 @@ cwd_year <- left_join(all_year,m,  by = c("Plot", "SampleYear"))
 
 cwd_year <- cwd_year |>
   mutate(DiseaseFuels = LideSnagBiomass + CwdHostBiomass,
-         DiseaseFuelsNorm = LideSnagBiomassNorm + CwdHostBiomassNorm
+         DiseaseFuelsNorm = log1p(DiseaseFuels) 
 ) |>
   distinct() |>
-  filter(ForestType == 2 & Species == "SESE") |>
   mutate(Group = case_when(
                            PRam == 1 & Fire == 0 ~ "SOD",
                            PRam == 0 & Fire == 1 ~ "Fire",
@@ -472,7 +473,7 @@ r2 <- cwd_year |>
 r + r2
 
 
-red_a <- cwd_year |> filter(Status == 0)
+red_a <- cwd_year |> filter(Species == "SESE" & Status == 0)
 red_a <- pdata.frame(red_a, index = c("Plot", "SampleYear" ))
 
 m2 <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm, 
@@ -480,6 +481,15 @@ m2 <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNor
 
 m2_r <- tidy(m2)
 m2_r$estimate_bio_t <- 100 * (exp(m2_r$estimate)- 1)
+
+m1 <- plm(TotalBiomassNorm ~ Fire * PRam, 
+	  data = red_a, model = "within", effect = "twoways")
+
+m1_r <- tidy(m1)
+m1_r$estimate_bio_t <- 100 * (exp(m1_r$estimate)- 1)
+
+
+
 
 
 me1 <- lmer(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm + (1 | Plot) + (1 | SampleYear), data = red_a)
@@ -535,81 +545,69 @@ m2 <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNor
 m2_r <- tidy(m2)
 m2_r$estimate_bio_t <- 100 * (exp(m2_r$estimate)- 1)
 
+
+
+plot_year2 <- cwd_year |>
+  ungroup() |>
+  group_by(Plot, SampleYear) |>
+  summarise(across(c(Fire, PRam, tFire, UmcaStemDensity,
+                     LideSnagBiomass, CwdBiomass, CwdHostBiomass), first),
+            .groups = "drop") |>
+  mutate(
+    yr = as.numeric(as.character(SampleYear)),
+
+    # surveyed, species/status absent → 0
+    LideSnagBiomass = coalesce(LideSnagBiomass, 0),
+    UmcaStemDensity = coalesce(UmcaStemDensity, 0),
+
+    # your rule: CWD measured but no host → 0
+    CwdHostBiomass = if_else(!is.na(CwdBiomass) & is.na(CwdHostBiomass), 0, CwdHostBiomass),
+
+    # OPTIONAL, only if CWD was surveyed on every visit from 2009 on:
+    # CwdBiomass     = if_else(yr >= 2009, coalesce(CwdBiomass, 0), CwdBiomass),
+    # CwdHostBiomass = if_else(yr >= 2009, coalesce(CwdHostBiomass, 0), CwdHostBiomass),
+
+    LideSnagBiomassNorm = log1p(LideSnagBiomass),
+    UmcaStemDensityNorm = log1p(UmcaStemDensity),
+    CwdHostBiomassNorm  = log1p(CwdHostBiomass),
+    DiseaseFuels        = LideSnagBiomass + CwdHostBiomass,   # NA where CWD not surveyed
+    DiseaseFuelsNorm    = log1p(DiseaseFuels)
+  )
+
+cwd_panel <- pdata.frame(as.data.frame(plot_year2), index = c("Plot", "SampleYear"))
+
+
+
 cwd_panel <- cwd_year |>
   ungroup() |>
-  select(Plot, SampleYear, LideSnagBiomassNorm, CwdHostBiomassNorm, CwdHostBiomass, Fire, PRam,
-         UmcaStemDensityNorm, tFire, tFireNorm) |>
+  filter(Species == "LIDE" & Status == 0) |>
+  select(Plot, SampleYear,Species, TotalBiomass, TotalBiomassNorm, LideSnagBiomassNorm, CwdHostBiomassNorm, CwdHostBiomass, DiseaseFuels, DiseaseFuelsNorm, Fire, PRam,
+         UmcaStemDensityNorm,UmcaStemDensity, tFire, tFireNorm, BurnScar) |>
+  
+
+
   distinct() |>
   as.data.frame() |>
   pdata.frame(index = c("Plot", "SampleYear"))
 
 
-lide <- plm(LideSnagBiomassNorm ~ Fire * PRam + UmcaStemDensityNorm,
-            data = cwd_panel, model = "within", effect = "twoways")
-lide <- plm(CwdHostBiomassNorm ~ Fire * PRam + UmcaStemDensityNorm, data = cwd_panel, model = "within", effect = "twoways", index = c("Plot", "SampleYear"))
-
-lide1 <- tidy(lide)
-lide1$estimate_bio_t <- 100 * (exp(lide1$estimate)- 1)
-
-
-cwd_panel$TotalBiomassNormPredCWD <- cwd_panel$CwdHostBiomassNorm - as.numeric(residuals(lide))
-
-
-
-b  <- coef(lide)
-mf <- lide$model                                   # the rows the model actually used
-y    <- mf$LideSnagBiomassNorm
-yhat <- y - as.numeric(residuals(lide))            # fitted values incl. plot + year effects
-F0 <- as.numeric(as.character(mf$Fire))
-P0 <- as.numeric(as.character(mf$PRam))
-
-back <- function(z) exp(z) - 1                     # inverse of log(x + 1); change if needed
-
-scen <- expand.grid(Fire = c(0, 1), PRam = c(0, 1))
-scen$biomass <- mapply(function(f, p) {
-  shift <- b["Fire1"] * (f - F0) +
-           b["PRam1"] * (p - P0) +
-           b["Fire1:PRam1"] * (f * p - F0 * P0)
-  mean(back(yhat + shift))
-}, scen$Fire, scen$PRam)
-
-scen$Fire <- factor(scen$Fire, labels = c("Unburned", "Burned"))
-scen$PRam <- factor(scen$PRam, labels = c("PRam absent", "PRam present"))
-scen
-
-m_cwd <- plm(CwdHostBiomassNorm ~ Fire * PRam + UmcaStemDensityNorm,
+m_cwd <- plm(DiseaseFuelsNorm ~ Fire * PRam + UmcaStemDensityNorm ,
              data = cwd_panel, model = "within", effect = "twoways")
 
-r   <- residuals(m_cwd)
-idx <- index(r)                                   # Plot and SampleYear for each residual
-pos <- match(paste(idx[[1]], idx[[2]]),
-             paste(cwd_panel$Plot, cwd_panel$SampleYear))
+m3_r <- tidy(m_cwd)
+m3_r$estimate_bio_t <- 100 * (exp(m3_r$estimate)- 1)
 
-cwd_panel$TotalBiomassNormPredCWD <- NA_real_
-cwd_panel$TotalBiomassNormPredCWD[pos] <- cwd_panel$CwdHostBiomassNorm[pos] - as.numeric(r)
 
-# back to biomass units (response is log1p)
-cwd_panel$TotalBiomassPredCWD <- expm1(cwd_panel$TotalBiomassNormPredCWD)
 
-plot_df <- as.data.frame(cwd_panel) |>
-  mutate(tFire          = expm1(tFireNorm),
-         CwdHostBiomass = expm1(CwdHostBiomassNorm),
-         PRam = factor(PRam, levels = c(0, 1),
-                       labels = c("PRam absent", "PRam present")))
 
-ggplot(plot_df, aes(x = tFire, colour = PRam)) +
-  geom_point(aes(y = CwdHostBiomass), alpha = 0.4) +                 # observed
-  geom_smooth(aes(y = TotalBiomassPredCWD), method = "loess",
-              se = FALSE, linewidth = 1.2) +                         # model fitted
-  scale_y_continuous(trans = "log1p") +
-  scale_colour_manual(values = c("#0072B2", "#D55E00")) +
-  labs(x = "Years since fire", y = "CWD host biomass", colour = NULL) +
-  theme_classic(base_size = 14) +
-  theme(legend.position = "top")
+m_cwd <- lmer(TotalBiomassNorm ~ Fire * PRam + UmcaStemDensityNorm + (1 | SampleYear) + (1 | Plot),
+             data = cwd_panel)
+
+
 
 b    <- coef(m_cwd)
 mf   <- m_cwd$model
-yhat <- mf$CwdHostBiomassNorm - as.numeric(residuals(m_cwd))
+yhat <- mf$DiseaseFuelsNorm - as.numeric(residuals(m_cwd))
 F0 <- as.numeric(as.character(mf$Fire))
 P0 <- as.numeric(as.character(mf$PRam))
 
@@ -646,76 +644,6 @@ legend.text    = element_text(size = 18)
 #plm models and usage
 red_a <- cwd_year |> filter(Status == 0)
 red_a <- pdata.frame(red_a, index = c("Plot", "SampleYear" ))
-
-red_d <- cwd_year |> filter(Status == 1)
-red_d <- pdata.frame(red_d, index = c("Plot", "SampleYear"))
-
-m1 <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm, 
-	  data = red_a, model = "pooling")
-
-m1_r <- tidy(m1)
-m1_r$estimate_bio_t <- 100 * (exp(m1_r$estimate)- 1)
-
-m2 <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm, 
-	  data = red_a, model = "within", effect = "twoways")
-
-m2_r <- tidy(m2)
-m2_r$estimate_bio_t <- 100 * (exp(m2_r$estimate)- 1)
-
-m3 <- plm(TotalBiomassNorm ~ Fire * PRam, 
-	  data = red_a, model = "within", effect = "twoways")
-
-m3_r <- tidy(m3)
-m3_r$estimate_bio_t <- 100 * (exp(m3_r$estimate)- 1)
-
-m4 <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm, 
-	  data = red_a, model = "random", effect = "twoways", random.method = "amemiya")
-
-m4_r <- tidy(m4)
-m4_r$estimate_bio_t <- 100 * (exp(m4_r$estimate)- 1)
-
-
-print("Pooling model")
-print(m1_r)
-AIC(m1)
-
-print("Two-way within model - continuous variables")
-print(m2_r)
-AIC(m2)
-
-print("Two-way within model - binary variables")
-print(m3_r)
-AIC(m3)
-
-print("Two-way random model - continuous variables")
-print(m4_r)
-AIC(m4)
-
-m_stem <- plm(TotalStemNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm, 
-	  data = red_a, model = "within", effect = "twoways")
-
-ms_r <- tidy(m_stem)
-ms_r$estimate_bio_t <- 100 * (exp(ms_r$estimate)- 1)
-
-print("Two-way within model - continuous variables")
-print(ms_r)
-AIC(m_stem)
-
-
-m_pois <- fepois(
-		 TotalStemNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm |
-                   Plot + SampleYear,
-                 data = cwd_year, cluster = ~ Plot)
-
-m_dead <- plm(TotalBiomassNorm ~ tFireNorm * LideSnagBiomassNorm * CwdHostBiomassNorm, 
-	  data = red_d, model = "within", effect = "twoways")
-
-md_r <- tidy(m_dead)
-md_r$estimate_bio_t <- 100 * (exp(md_r$estimate)- 1)
-
-print("Two-way within model - continuous variables")
-print(md_r)
-AIC(m_dead)
 
 
 ```
@@ -2568,7 +2496,7 @@ coords <- bias %>%
   summarise(Lon = mean(Lon, na.rm = TRUE),
             Lat = mean(Lat, na.rm = TRUE), .groups = "drop")
 
-plot_avg <- cwd_year %>%
+plot_avg <- plot_year2 %>%
   distinct(Plot, SampleYear, DiseaseFuels, PRam) %>%      # one row per plot-year first
   group_by(Plot) %>%
   summarise(DiseaseFuels = mean(DiseaseFuels, na.rm = TRUE),
@@ -2628,6 +2556,47 @@ final
 
 ggsave("disease_fuels_map.jpg", final, width = 11, height = 11, dpi = 300, bg = "white")
 
+
+
+
+```
+
+```{R}
+
+library(gganimate)
+library(gifski)
+
+top  <- ceiling(max(pts_yr$DiseaseFuels) / 50) * 50
+brks <- seq(50, top - 50, by = 50)
+
+anim <- ggplot() +
+  geom_sf(data = ca_counties, fill = "grey95", colour = "grey75", linewidth = 0.3) +
+  geom_sf(data = pts_yr, aes(size = DiseaseFuels, colour = PRam),
+          alpha = 0.7, stroke = 0.3) +
+  coord_sf(xlim = xl, ylim = yl, expand = FALSE) +
+  scale_size_binned(breaks = brks, limits = c(0, top),
+                  range = c(2, 16),          # was c(0.5, 9): min and max point size
+                  name = "Fuels (tonnes Carbon)") +
+  scale_colour_manual(values = c("Not detected" = "#2c7fb8", "Detected" = "#d95f0e"),
+                      name = expression(italic("Disease"))) +
+  guides(colour = guide_legend(override.aes = list(size = 4), order = 1),
+         size   = guide_bins(order = 2)) +
+  theme_bw(base_size = 14) +
+  theme(panel.background = element_rect(fill = "aliceblue"),
+        plot.title = element_text(face = "bold"),
+        plot.subtitle = element_text(size = 20, face = "bold")) +
+  labs(title = "Potential Areas for Fuels Reduction Projects",
+       subtitle = "Year: {current_frame}") +
+  transition_manual(SampleYear)        # one frame per year (no facet_wrap)
+
+animate(anim, fps = 0.5, nframes = length(unique(pts_yr$SampleYear)),
+        width = 900, height = 800, res = 110,
+        renderer = gifski_renderer())
+anim_save("fuels_by_year.gif")
+
+```
+
+```{R}
 z_score <- function(df,x){
   df1 <- df |>
     summarize(
